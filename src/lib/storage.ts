@@ -1,6 +1,9 @@
-// Types for the extension
+import type {
+  UnlockMethod,
+  ChallengeSettingsMap,
+} from "@/components/challenges";
 
-export type UnlockMethod = "timer" | "hold" | "type";
+export type { UnlockMethod, ChallengeSettingsMap };
 
 export interface PatternRule {
   pattern: string; // URL pattern (e.g., "twitter.com", "*.reddit.com", "x.com/messages")
@@ -12,10 +15,11 @@ export interface BlockedSite {
   name: string; // Display name for the rule set
   rules: PatternRule[]; // Multiple patterns with allow/deny
   unlockMethod: UnlockMethod;
-  unlockDuration: number; // seconds for timer/hold, or length of text to type
+  challengeSettings: ChallengeSettingsMap[UnlockMethod]; // Settings for the challenge
   autoRelockAfter: number | null; // minutes before re-locking, null = no auto-relock
   enabled: boolean;
   createdAt: number;
+  // User features:
   scheduleId: string | null; // null = main list (always blocked), otherwise bound to schedule
   pauseUntil: number | null; // timestamp when pause expires, null = not paused
 }
@@ -51,13 +55,15 @@ export interface Schedule {
 
 export interface Settings {
   statsEnabled: boolean;
+  // User features:
   logsEnabled: boolean;
   maxLogEntries: number;
   globalStrictMode: boolean; // strict mode for main list sites
   strictModeUntil: number | null; // timestamp when strict mode expires, null = permanent
 }
 
-// Default values
+import { DEFAULT_AUTO_RELOCK, STORAGE_KEYS } from "./consts";
+
 export const defaultSettings: Settings = {
   statsEnabled: true,
   logsEnabled: true,
@@ -65,17 +71,6 @@ export const defaultSettings: Settings = {
   globalStrictMode: false,
   strictModeUntil: null,
 };
-
-export const DEFAULT_AUTO_RELOCK = 3; // 3 minutes default
-
-// Storage keys
-const STORAGE_KEYS = {
-  BLOCKED_SITES: "blockedSites",
-  STATS: "siteStats",
-  SETTINGS: "settings",
-  UNLOCK_LOGS: "unlockLogs",
-  SCHEDULES: "schedules",
-} as const;
 
 // Generate a short random ID
 export function generateId(): string {
@@ -87,7 +82,6 @@ export function generateAnnoyingText(): string {
   return crypto.randomUUID();
 }
 
-// Storage helpers
 export async function getBlockedSites(): Promise<BlockedSite[]> {
   const result = (await browser.storage.local.get(
     STORAGE_KEYS.BLOCKED_SITES
@@ -130,7 +124,6 @@ export async function deleteBlockedSite(id: string): Promise<void> {
   await saveBlockedSites(sites.filter((s) => s.id !== id));
 }
 
-// Stats helpers
 export async function getStats(): Promise<SiteStats[]> {
   const result = (await browser.storage.local.get(
     STORAGE_KEYS.STATS
@@ -168,11 +161,6 @@ export async function updateStats(
   await browser.storage.local.set({ [STORAGE_KEYS.STATS]: stats });
 }
 
-export async function clearStats(): Promise<void> {
-  await browser.storage.local.set({ [STORAGE_KEYS.STATS]: [] });
-}
-
-// Settings helpers
 export async function getSettings(): Promise<Settings> {
   const result = (await browser.storage.local.get(
     STORAGE_KEYS.SETTINGS
@@ -184,29 +172,26 @@ export async function saveSettings(settings: Settings): Promise<void> {
   await browser.storage.local.set({ [STORAGE_KEYS.SETTINGS]: settings });
 }
 
-// URL matching helper - matches a single pattern against URL
 export function urlMatchesPattern(url: string, pattern: string): boolean {
   try {
     const urlObj = new URL(url);
     const hostname = urlObj.hostname.toLowerCase();
     const pathname = urlObj.pathname.toLowerCase();
 
-    // Normalize pattern: strip protocol if accidentally included
     const normalizedPattern = pattern
       .toLowerCase()
       .trim()
       .replace(/^https?:\/\//, "")
       .replace(/^www\./, "");
 
-    // Handle path patterns (e.g., "x.com/messages")
     if (normalizedPattern.includes("/")) {
       const slashIndex = normalizedPattern.indexOf("/");
       const hostPattern = normalizedPattern.slice(0, slashIndex);
       const pathPattern = normalizedPattern.slice(slashIndex);
       const normalizedPath = pathname.toLowerCase();
       const normalizedPathPattern = pathPattern.toLowerCase();
-      const normalizedHost = hostname.toLowerCase().replace(/^www\./, "");
 
+      const normalizedHost = hostname.toLowerCase().replace(/^www\./, "");
       let hostMatches = false;
 
       if (hostPattern.startsWith("*.")) {
@@ -245,14 +230,11 @@ export function urlMatchesPattern(url: string, pattern: string): boolean {
     }
 
     const normalizedHost = hostname.toLowerCase().replace(/^www\./, "");
-
-    // Handle wildcard patterns like "*.example.com"
     if (normalizedPattern.startsWith("*.")) {
       const domain = normalizedPattern.slice(2);
       return normalizedHost === domain || normalizedHost.endsWith("." + domain);
     }
 
-    // Handle patterns with wildcards in the middle
     if (normalizedPattern.includes("*")) {
       const regexPattern = normalizedPattern
         .replace(/[.+?^${}()|[\]\\]/g, "\\$&")
@@ -261,7 +243,6 @@ export function urlMatchesPattern(url: string, pattern: string): boolean {
       return regex.test(normalizedHost) || regex.test(hostname.toLowerCase());
     }
 
-    // Handle exact domain matches (also match www. variants)
     return (
       normalizedHost === normalizedPattern ||
       hostname.toLowerCase() === normalizedPattern ||
@@ -272,8 +253,6 @@ export function urlMatchesPattern(url: string, pattern: string): boolean {
   }
 }
 
-
-// Check if URL matches a blocked site's rules
 export function urlMatchesSiteRules(url: string, site: BlockedSite): boolean {
   if (!site.enabled) return false;
 
@@ -283,10 +262,8 @@ export function urlMatchesSiteRules(url: string, site: BlockedSite): boolean {
   for (const rule of site.rules) {
     if (urlMatchesPattern(url, rule.pattern)) {
       if (rule.allow) {
-        // Allow rule matches - don't block this URL
         return false;
       } else {
-        // Block rule matches
         isBlocked = true;
       }
     }
@@ -295,7 +272,6 @@ export function urlMatchesSiteRules(url: string, site: BlockedSite): boolean {
   return isBlocked;
 }
 
-// Find matching blocked site for a URL
 export async function findMatchingBlockedSite(
   url: string
 ): Promise<BlockedSite | null> {
@@ -303,51 +279,13 @@ export async function findMatchingBlockedSite(
   return sites.find((site) => urlMatchesSiteRules(url, site)) || null;
 }
 
-// Format time duration
-export function formatDuration(ms: number): string {
-  const seconds = Math.floor(ms / 1000);
-  const minutes = Math.floor(seconds / 60);
-  const hours = Math.floor(minutes / 60);
-
-  if (hours > 0) {
-    return `${hours}h ${minutes % 60}m`;
-  }
-  if (minutes > 0) {
-    return `${minutes}m ${seconds % 60}s`;
-  }
-  return `${seconds}s`;
-}
-
-// Get current tab URL (for popup)
-export async function getCurrentTabUrl(): Promise<string | null> {
-  try {
-    const [tab] = await browser.tabs.query({
-      active: true,
-      currentWindow: true,
-    });
-    return tab?.url || null;
-  } catch {
-    return null;
-  }
-}
-
-// Extract domain from URL
-export function extractDomain(url: string): string {
-  try {
-    const urlObj = new URL(url);
-    return urlObj.hostname.replace(/^www\./, "");
-  } catch {
-    return "";
-  }
-}
-
-// ============ Unlock Logs ============
+// ============ User Feature: Unlock Logs ============
 
 export async function getUnlockLogs(): Promise<UnlockLogEntry[]> {
   const result = (await browser.storage.local.get(
-    STORAGE_KEYS.UNLOCK_LOGS
+    "unlockLogs"
   )) as Record<string, UnlockLogEntry[] | undefined>;
-  return result[STORAGE_KEYS.UNLOCK_LOGS] ?? [];
+  return result["unlockLogs"] ?? [];
 }
 
 export async function addUnlockLog(
@@ -367,24 +305,24 @@ export async function addUnlockLog(
   logs.unshift(newEntry);
   const trimmedLogs = logs.slice(0, settings.maxLogEntries);
 
-  await browser.storage.local.set({ [STORAGE_KEYS.UNLOCK_LOGS]: trimmedLogs });
+  await browser.storage.local.set({ "unlockLogs": trimmedLogs });
 }
 
 export async function clearUnlockLogs(): Promise<void> {
-  await browser.storage.local.set({ [STORAGE_KEYS.UNLOCK_LOGS]: [] });
+  await browser.storage.local.set({ "unlockLogs": [] });
 }
 
-// ============ Schedules ============
+// ============ User Feature: Schedules ============
 
 export async function getSchedules(): Promise<Schedule[]> {
   const result = (await browser.storage.local.get(
-    STORAGE_KEYS.SCHEDULES
+    "schedules"
   )) as Record<string, Schedule[] | undefined>;
-  return result[STORAGE_KEYS.SCHEDULES] ?? [];
+  return result["schedules"] ?? [];
 }
 
 export async function saveSchedules(schedules: Schedule[]): Promise<void> {
-  await browser.storage.local.set({ [STORAGE_KEYS.SCHEDULES]: schedules });
+  await browser.storage.local.set({ "schedules": schedules });
 }
 
 export async function addSchedule(
